@@ -380,12 +380,16 @@ Usage:
   axme-code --version | -v                      Print the installed version
 
   axme-code config get <key>                    Read a value from .axme-code/config.yaml
-                                                (keys: context.mode, model, auditor_model, review_enabled)
+                                                (keys: context.mode, context.catalog, model, auditor_model, review_enabled)
   axme-code config set context.mode <full|search>
                                                 Switch context-loading mode. 'search' installs the
                                                 semantic-search runtime (~100MB, one-time) and
                                                 builds an embeddings index of every memory + decision.
                                                 Rolls back to 'full' on install or reindex failure.
+  axme-code config set context.catalog <full|titles>
+                                                Shape of search-mode catalog lines: 'full' = title +
+                                                short description (default), 'titles' = title only (~3x
+                                                fewer session-start tokens on large KBs). Search mode only.
   axme-code reindex [path]                      Force a full re-embed of all memories + decisions
                                                 into .axme-code/_index/embeddings.json (search mode only)
 
@@ -1058,10 +1062,11 @@ Do NOT skip — without context you will miss critical project rules.
     case "config": {
       // axme-code config get <key>
       // axme-code config set <key> <value>
-      // Currently supported keys: context.mode (full|search). The set path
-      // for context.mode = search atomically installs the transformers
-      // runtime + builds the initial embeddings index, and rolls the
-      // config back to "full" if either step fails (D-136 / B-005 design).
+      // Currently supported keys: context.mode (full|search) and context.catalog
+      // (full|titles). The set path for context.mode = search atomically installs
+      // the transformers runtime + builds the initial embeddings index, and rolls
+      // the config back to "full" if either step fails (D-136 / B-005 design).
+      // context.catalog is a plain preference write — no runtime involved.
       const sub = args[1];
       const key = args[2];
       const value = args[3];
@@ -1075,6 +1080,7 @@ Do NOT skip — without context you will miss critical project rules.
         }
         const cfg = rc(projectPath);
         if (key === "context.mode") console.log(cfg.contextMode);
+        else if (key === "context.catalog") console.log(cfg.catalogMode);
         else if (key === "model") console.log(cfg.model);
         else if (key === "auditor_model") console.log(cfg.auditorModel);
         else if (key === "review_enabled") console.log(String(cfg.reviewEnabled));
@@ -1087,8 +1093,18 @@ Do NOT skip — without context you will miss critical project rules.
           console.error("usage: axme-code config set <key> <value>");
           process.exit(1);
         }
+        if (key === "context.catalog") {
+          if (value !== "full" && value !== "titles") {
+            console.error(`context.catalog must be 'full' or 'titles'. Got: ${value}`);
+            process.exit(1);
+          }
+          const cfg = rc(projectPath);
+          wc(projectPath, { ...cfg, catalogMode: value });
+          console.log(`Saved: context.catalog = ${value}${cfg.contextMode !== "search" ? " (takes effect once context.mode is search)" : ""}`);
+          break;
+        }
         if (key !== "context.mode") {
-          console.error(`Set is currently supported only for context.mode. Got: ${key}`);
+          console.error(`Set is currently supported for context.mode and context.catalog. Got: ${key}`);
           process.exit(1);
         }
         if (value !== "full" && value !== "search") {

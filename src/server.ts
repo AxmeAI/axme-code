@@ -444,7 +444,7 @@ server.tool(
 // --- axme_decisions ---
 server.tool(
   "axme_decisions",
-  "Show project decisions. Output adapts to context.mode: full → enforce levels + decision body; search → catalog (id + title + 1-line description, fetch bodies via axme_get_decision).",
+  "Show project decisions. Output adapts to context.mode: full → enforce levels + decision body; search → catalog (id + title, plus 1-line description unless context.catalog: titles; fetch bodies via axme_get_decision).",
   {
     project_path: z.string().optional().describe("Absolute path to the project root (defaults to server cwd)"),
     page: z.number().optional().describe("Page number (1-based). Omit for first page. Follow pagination instructions if output is split."),
@@ -459,7 +459,7 @@ server.tool(
     if (config.contextMode === "search") {
       const wsForMerge = isWorkspace && defaultWorkspacePath && resolved !== defaultWorkspacePath && !wsAlreadyDelivered
         ? defaultWorkspacePath : undefined;
-      sections = [buildDecisionsCatalogString(resolved, wsForMerge)];
+      sections = [buildDecisionsCatalogString(resolved, wsForMerge, config.catalogMode)];
     } else {
       sections = getDecisionSections(resolved);
     }
@@ -474,7 +474,7 @@ server.tool(
 // --- axme_memories ---
 server.tool(
   "axme_memories",
-  "Show project memories (feedback + patterns). Output adapts to context.mode: full → titles + descriptions grouped by type; search → catalog (slug + title + 1-line description, fetch bodies via axme_get_memory). Call at session start alongside axme_oracle and axme_decisions.",
+  "Show project memories (feedback + patterns). Output adapts to context.mode: full → titles + descriptions grouped by type; search → catalog (slug + title, plus 1-line description unless context.catalog: titles; fetch bodies via axme_get_memory). Call at session start alongside axme_oracle and axme_decisions.",
   {
     project_path: z.string().optional().describe("Absolute path to the project root (defaults to server cwd)"),
     page: z.number().optional().describe("Page number (1-based). Omit for first page. Follow pagination instructions if output is split."),
@@ -493,7 +493,7 @@ server.tool(
 
     if (config.contextMode === "search") {
       // Search mode: catalog only — bodies fetched on demand by the agent.
-      sections = [buildMemoriesCatalogString(resolved, wsForMerge ?? undefined)];
+      sections = [buildMemoriesCatalogString(resolved, wsForMerge ?? undefined, config.catalogMode)];
       if (wsAlreadyDelivered) sections.push("*(Workspace memories already loaded)*");
       const result = paginateSections(sections, page ?? 1, "axme_memories", { project_path });
       return { content: [{ type: "text" as const, text: result.text }] };

@@ -162,6 +162,8 @@ Your agent starts every session with full context: stack, decisions, patterns, g
 | **Handoff** | Where work stopped, blockers, next steps | "PR #17 open, waiting on review. Next: fix flaky test." |
 | **Worklog** | Session history and events | Timeline of all sessions and what was done |
 
+**Large knowledge bases — search mode.** Past ~100 entries, switch the session-start context from full bodies to a catalog: `axme-code config set context.mode search` (installs a local embeddings runtime; bodies are then fetched on demand via `axme_search_kb` / `axme_get_*`). The catalog line shape is a second switch, `axme-code config set context.catalog titles`: `full` (default) shows title + short description per entry, `titles` shows titles only — on a 850-entry KB that is ~109k → ~39k session-start tokens, with discovery moving to semantic search.
+
 ### Safety Guardrails (100% Reliable)
 Hooks intercept tool calls **before execution** — not prompts. Even if the agent hallucinates a reason to run `rm -rf /`, the hook blocks it. This is hard enforcement at the Claude Code harness level, not a suggestion in a system prompt.
 

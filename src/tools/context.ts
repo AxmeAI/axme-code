@@ -12,7 +12,7 @@ import { configExists, readConfig } from "../storage/config.js";
 import { isRuntimeInstalled } from "../storage/embeddings.js";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
-import { AXME_CODE_DIR } from "../types.js";
+import { AXME_CODE_DIR, type CatalogMode } from "../types.js";
 import { safetyContext, loadSafetyRules } from "../storage/safety.js";
 import { allMemoryContext, listMemories } from "../storage/memory.js";
 import { mergeDecisions, mergeMemories, mergeSafetyRules } from "../storage/workspace-merge.js";
@@ -179,8 +179,8 @@ export function getFullContextSections(projectPath: string, workspacePath?: stri
     + listDecisionsMerged(projectPath, workspacePath).length;
 
   if (config.contextMode === "search") {
-    parts.push(buildSearchModeCatalog(projectPath, workspacePath));
-    parts.push(buildSearchModeInstructions(isRuntimeInstalled()));
+    parts.push(buildSearchModeCatalog(projectPath, workspacePath, config.catalogMode));
+    parts.push(buildSearchModeInstructions(isRuntimeInstalled(), config.catalogMode));
   } else {
     // Full mode (default) — keep existing parallel-load instruction.
     parts.push([
@@ -256,26 +256,33 @@ function listDecisionsMerged(projectPath: string, workspacePath?: string) {
 }
 
 /**
- * Render the search-mode catalog: title + 1-line description for every
- * memory and decision, prefixed with [type] / [enforce] so the agent can
- * prioritize what to fetch in full.
+ * Render the search-mode catalog: one line per memory and decision, prefixed
+ * with [type] / [enforce] so the agent can prioritize what to fetch in full.
  *
- * No bodies. No keywords. Compact. Typically 5-10x smaller than full mode.
+ * Line shape follows `catalogMode`: "full" appends a ≤200-char description,
+ * "titles" stops at the title (see CatalogMode). No bodies. No keywords.
  */
-function buildSearchModeCatalog(projectPath: string, workspacePath?: string): string {
+function buildSearchModeCatalog(
+  projectPath: string,
+  workspacePath: string | undefined,
+  catalogMode: CatalogMode,
+): string {
   const memories = listMemoriesMerged(projectPath, workspacePath);
   const decisions = listDecisionsMerged(projectPath, workspacePath);
   const lines: string[] = [
     "## Knowledge Base Catalog (search mode)",
     "",
     `${decisions.length} decision(s), ${memories.length} memory(ies). Bodies are NOT loaded.`,
-    "",
   ];
+  if (catalogMode === "titles") {
+    lines.push("Catalog shows titles only — use axme_search_kb / axme_get_* for details.");
+  }
+  lines.push("");
   if (decisions.length > 0) {
     lines.push("### Decisions");
     lines.push("");
     for (const d of decisions) {
-      lines.push(renderDecisionCatalogLine(d));
+      lines.push(renderDecisionCatalogLine(d, catalogMode));
     }
     lines.push("");
   }
@@ -283,33 +290,44 @@ function buildSearchModeCatalog(projectPath: string, workspacePath?: string): st
     lines.push("### Memories");
     lines.push("");
     for (const m of memories) {
-      lines.push(renderMemoryCatalogLine(m));
+      lines.push(renderMemoryCatalogLine(m, catalogMode));
     }
     lines.push("");
   }
   return lines.join("\n");
 }
 
-function renderDecisionCatalogLine(d: { id: string; title: string; enforce?: string | null; decision?: string }): string {
+export function renderDecisionCatalogLine(
+  d: { id: string; title: string; enforce?: string | null; decision?: string },
+  catalogMode: CatalogMode = "full",
+): string {
   const enforce = d.enforce ?? "info";
-  const desc = d.decision ? d.decision.replace(/\s+/g, " ").slice(0, 200) : "";
+  const desc = catalogMode === "titles" ? "" : d.decision ? d.decision.replace(/\s+/g, " ").slice(0, 200) : "";
   return `- [${enforce}] **${d.id}** — ${d.title}${desc ? ` — ${desc}` : ""}`;
 }
 
-function renderMemoryCatalogLine(m: { slug: string; title: string; type: string; description?: string }): string {
-  const desc = m.description ? m.description.replace(/\s+/g, " ").slice(0, 200) : "";
+export function renderMemoryCatalogLine(
+  m: { slug: string; title: string; type: string; description?: string },
+  catalogMode: CatalogMode = "full",
+): string {
+  const desc = catalogMode === "titles" ? "" : m.description ? m.description.replace(/\s+/g, " ").slice(0, 200) : "";
   return `- [${m.type}] **${m.slug}** — ${m.title}${desc ? ` — ${desc}` : ""}`;
 }
 
 /**
  * Build the catalog string returned by `axme_decisions` in search mode.
  * Lists all decisions (project + workspace-merged when applicable) as
- * `[enforce] D-NNN — title — short description (≤200 chars)`. No bodies.
+ * `[enforce] D-NNN — title — short description (≤200 chars)`, or title only
+ * when catalogMode is "titles". No bodies.
  *
  * Format intentionally matches page-2 of `axme_context` so the agent sees
  * the same shape regardless of which entry point loaded the data.
  */
-export function buildDecisionsCatalogString(projectPath: string, workspacePath?: string): string {
+export function buildDecisionsCatalogString(
+  projectPath: string,
+  workspacePath?: string,
+  catalogMode: CatalogMode = "full",
+): string {
   const decisions = listDecisionsMerged(projectPath, workspacePath);
   const lines: string[] = [
     "## Decisions Catalog (search mode)",
@@ -321,7 +339,7 @@ export function buildDecisionsCatalogString(projectPath: string, workspacePath?:
     lines.push("No decisions recorded.");
     return lines.join("\n");
   }
-  for (const d of decisions) lines.push(renderDecisionCatalogLine(d));
+  for (const d of decisions) lines.push(renderDecisionCatalogLine(d, catalogMode));
   return lines.join("\n");
 }
 
@@ -329,7 +347,11 @@ export function buildDecisionsCatalogString(projectPath: string, workspacePath?:
  * Build the catalog string returned by `axme_memories` in search mode.
  * Same shape as decisions catalog but keyed by slug + memory type.
  */
-export function buildMemoriesCatalogString(projectPath: string, workspacePath?: string): string {
+export function buildMemoriesCatalogString(
+  projectPath: string,
+  workspacePath?: string,
+  catalogMode: CatalogMode = "full",
+): string {
   const memories = listMemoriesMerged(projectPath, workspacePath);
   const lines: string[] = [
     "## Memories Catalog (search mode)",
@@ -341,7 +363,7 @@ export function buildMemoriesCatalogString(projectPath: string, workspacePath?: 
     lines.push("No memories recorded.");
     return lines.join("\n");
   }
-  for (const m of memories) lines.push(renderMemoryCatalogLine(m));
+  for (const m of memories) lines.push(renderMemoryCatalogLine(m, catalogMode));
   return lines.join("\n");
 }
 
@@ -355,15 +377,24 @@ export function buildMemoriesCatalogString(projectPath: string, workspacePath?: 
  * in the user's task text ("how did we ...", file/area names, library
  * names) — no enforcement, but explicit MUSTs.
  */
-function buildSearchModeInstructions(runtimeInstalled: boolean): string {
+function buildSearchModeInstructions(runtimeInstalled: boolean, catalogMode: CatalogMode): string {
   const searchAvailable = runtimeInstalled
     ? "- `axme_search_kb(query, type?, k?)` — semantic search across both"
     : "- `axme_search_kb(query, ...)` — currently UNAVAILABLE (transformers runtime not installed; falls back to a hint message)";
+  const titlesOnly = catalogMode === "titles";
+  const catalogShape = titlesOnly
+    ? "You have a catalog of every memory and decision above — **titles only** (config `context.catalog: titles`),"
+      + " no descriptions. Bodies are NOT loaded. When a title is not enough to judge relevance, search the topic"
+      + " instead of fetching entries one by one."
+    : "You have a catalog of every memory and decision above (titles + descriptions only)."
+      + " Bodies are NOT loaded. Token cost at session start is ~10x lower than full mode.";
+  const relevanceTrigger = titlesOnly
+    ? "- A catalog title looks partially relevant → run `axme_search_kb` on the topic or fetch the body (descriptions are not shown)."
+    : "- A catalog title looks partially relevant but its 1-line description is too short to decide → fetch the body.";
   const lines = [
     "## Search mode active — bodies fetched on demand",
     "",
-    "You have a catalog of every memory and decision above (titles + descriptions only).",
-    "Bodies are NOT loaded. Token cost at session start is ~10x lower than full mode.",
+    catalogShape,
     "",
     "**MUST**: scan the catalog before generating code. If a title is relevant to your task,",
     "fetch the full body **before** writing.",
@@ -380,7 +411,7 @@ function buildSearchModeInstructions(runtimeInstalled: boolean): string {
     "- About to write or modify code that touches: git, safety hooks, storage, agent SDK, build, release, telemetry, auth, MCP tools → search the area first.",
     "- About to suggest a fix for a bug → search similar past failures (memory type=feedback) before proposing.",
     "- User mentions a library, platform, tool, or error message by name → search that name.",
-    "- A catalog title looks partially relevant but its 1-line description is too short to decide → fetch the body.",
+    relevanceTrigger,
     "- Before any architectural recommendation or new pattern → search decisions for that subsystem to avoid contradiction or duplication.",
     "- Before saving a new decision/memory → search to check if a similar one already exists (avoids dupes).",
     "",

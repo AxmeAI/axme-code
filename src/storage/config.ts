@@ -54,8 +54,13 @@ function formatConfig(config: ProjectConfig): string {
     "#   search — only catalog loaded, bodies fetched via axme_get_memory / axme_get_decision /",
     "#            axme_search_kb. Recommended for KBs >100 entries. Requires embeddings runtime,",
     "#            installed by: axme-code config set context.mode search",
+    "# Search-mode catalog line shape (no effect in full mode).",
+    "#   full   — title + short description per entry (default)",
+    "#   titles — title only: ~3x fewer session-start tokens on large KBs; discovery shifts to",
+    "#            axme_search_kb. Switch: axme-code config set context.catalog titles",
     "context:",
     `  mode: ${config.contextMode}`,
+    `  catalog: ${config.catalogMode}`,
     "",
   ].join("\n");
 }
@@ -65,9 +70,15 @@ function parseConfig(content: string): ProjectConfig {
   if (!doc || typeof doc !== "object") return { ...DEFAULT_PROJECT_CONFIG };
 
   let contextMode: "full" | "search" = DEFAULT_PROJECT_CONFIG.contextMode;
+  let catalogMode: "full" | "titles" = DEFAULT_PROJECT_CONFIG.catalogMode;
   const ctxRaw = doc.context;
-  if (ctxRaw && typeof ctxRaw === "object" && (ctxRaw.mode === "full" || ctxRaw.mode === "search")) {
-    contextMode = ctxRaw.mode;
+  if (ctxRaw && typeof ctxRaw === "object") {
+    if (ctxRaw.mode === "full" || ctxRaw.mode === "search") {
+      contextMode = ctxRaw.mode;
+    }
+    if (ctxRaw.catalog === "full" || ctxRaw.catalog === "titles") {
+      catalogMode = ctxRaw.catalog;
+    }
   }
 
   return {
@@ -86,5 +97,6 @@ function parseConfig(content: string): ProjectConfig {
         })
       : DEFAULT_PROJECT_CONFIG.presets,
     contextMode,
+    catalogMode,
   };
 }
