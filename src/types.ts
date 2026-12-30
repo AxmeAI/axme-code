@@ -274,6 +274,14 @@ export interface SessionMeta {
  */
 export type ContextMode = "full" | "search";
 
+/**
+ * Shape of each search-mode catalog line.
+ *   "full"   — `[enforce] D-NNN — title — description (≤200 chars)` (default).
+ *   "titles" — `[enforce] D-NNN — title`: no description. The agent scans titles
+ *              and relies on axme_search_kb / axme_get_* for anything else.
+ */
+export type CatalogMode = "full" | "titles";
+
 export interface ProjectConfig {
   /** Default model for agent sessions (architect, engineer, reviewer, tester) */
   model: string;
@@ -283,6 +291,14 @@ export interface ProjectConfig {
   presets: string[];
   /** Context-loading strategy. Defaults to "full". See ContextMode docstring. */
   contextMode: ContextMode;
+  /**
+   * Shape of each search-mode catalog line (applies to axme_context page 2,
+   * axme_decisions and axme_memories). "full" = title + ≤200-char description
+   * (default, unchanged behaviour); "titles" = title only — roughly 3x fewer
+   * tokens on large KBs, discovery shifts to axme_search_kb. Has no effect in
+   * full context mode.
+   */
+  catalogMode: CatalogMode;
 }
 
 export const DEFAULT_PROJECT_CONFIG: ProjectConfig = {
@@ -291,6 +307,7 @@ export const DEFAULT_PROJECT_CONFIG: ProjectConfig = {
   reviewEnabled: true,
   presets: ["essential-safety", "ai-agent-guardrails"],
   contextMode: "full",
+  catalogMode: "full",
 };
 
 // --- Plans ---

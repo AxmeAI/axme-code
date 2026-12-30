@@ -168,3 +168,67 @@ describe("search-mode catalog rendering", () => {
     assert.ok(!joined.includes("Active KB usage"));
   });
 });
+
+describe("search-mode catalog shape (context.catalog)", () => {
+  function setupTitlesCatalog() {
+    setupTestProject();
+    const axme = join(PROJECT, ".axme-code");
+    writeFileSync(join(axme, "config.yaml"),
+      "model: claude-sonnet-4-6\npresets:\n  - essential-safety\ncontext:\n  mode: search\n  catalog: titles\n");
+    // Decision with a heading-led body so the parser extracts a description.
+    writeFileSync(join(axme, "decisions", "D-002-titled-decision.md"),
+      `---\nid: D-002\nslug: titled-decision\ntitle: Titled decision\nenforce: advisory\nstatus: active\ndate: "2026-04-02"\nsource: manual\n---\n# Titled decision\n\nTitled decision description.\n\n## Reasoning\n\nReasoning must never reach the catalog.\n`);
+    writeFileSync(join(axme, "memory", "patterns", "test-pattern.md"),
+      `---\nslug: test-pattern\ntype: pattern\ntitle: Test pattern\nsource: manual\ndate: "2026-04-01"\nkeywords: [test]\n---\n\n# Test pattern\n\nPattern description line.\n\n## Details\n\nPattern body.\n`);
+  }
+
+  function lines(text: string): string[] {
+    return text.split("\n").map(l => l.trimEnd()).filter(Boolean);
+  }
+
+  it("default catalog keeps the short description (unchanged behaviour)", () => {
+    setupTitlesCatalog();
+    // Builders are called without a mode argument here → default "full".
+    const decisions = lines(buildDecisionsCatalogString(PROJECT));
+    const memories = lines(buildMemoriesCatalogString(PROJECT));
+    assert.ok(decisions.includes("- [advisory] **D-002** — Titled decision — Titled decision description."));
+    assert.ok(memories.includes("- [pattern] **test-pattern** — Test pattern — Pattern description line."));
+    assert.ok(!memories.join("\n").includes("Pattern body."));
+    assert.ok(!decisions.join("\n").includes("Reasoning must never reach"));
+  });
+
+  it("titles catalog renders id/slug + title and drops the description", () => {
+    setupTitlesCatalog();
+    const decisions = lines(buildDecisionsCatalogString(PROJECT, undefined, "titles"));
+    const memories = lines(buildMemoriesCatalogString(PROJECT, undefined, "titles"));
+    assert.ok(decisions.includes("- [advisory] **D-002** — Titled decision"));
+    assert.ok(!decisions.join("\n").includes("Titled decision description."));
+    assert.ok(memories.includes("- [pattern] **test-pattern** — Test pattern"));
+    assert.ok(!memories.join("\n").includes("Pattern description line."));
+  });
+
+  it("axme_context honours context.catalog: titles end to end", () => {
+    setupTitlesCatalog();
+    const catalogLines = lines(getFullContextSections(PROJECT).join("\n"));
+    assert.ok(catalogLines.includes("## Knowledge Base Catalog (search mode)"));
+    assert.ok(catalogLines.includes("Catalog shows titles only — use axme_search_kb / axme_get_* for details."));
+    assert.ok(catalogLines.includes("- [required] **D-001** — Test decision"));
+    assert.ok(catalogLines.includes("- [advisory] **D-002** — Titled decision"));
+    assert.ok(catalogLines.includes("- [pattern] **test-pattern** — Test pattern"));
+    assert.ok(!catalogLines.join("\n").includes("Titled decision description."));
+    assert.ok(!catalogLines.join("\n").includes("Pattern description line."));
+    // Instructions must tell the agent descriptions are absent, not promise them.
+    assert.ok(catalogLines.join("\n").includes("**titles only**"));
+    assert.ok(!catalogLines.join("\n").includes("titles + descriptions only"));
+  });
+
+  it("context.catalog without context.mode: search has no effect on full mode", () => {
+    setupTestProject();
+    const axme = join(PROJECT, ".axme-code");
+    writeFileSync(join(axme, "config.yaml"),
+      "model: claude-sonnet-4-6\npresets:\n  - essential-safety\ncontext:\n  mode: full\n  catalog: titles\n");
+    const joined = getFullContextSections(PROJECT).join("\n");
+    assert.ok(joined.includes("Load Full Knowledge Base"));
+    assert.ok(!joined.includes("Knowledge Base Catalog"));
+  });
+});
