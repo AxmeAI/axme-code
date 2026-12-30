@@ -13,9 +13,11 @@
 
 import { getMemory, listMemories } from "../storage/memory.js";
 import { getDecision, listDecisions } from "../storage/decisions.js";
+import { readConfig } from "../storage/config.js";
 import {
   loadEmbedder,
   loadEmbeddings,
+  indexMismatch,
   topK,
   type EmbedType,
 } from "../storage/embeddings.js";
@@ -94,8 +96,9 @@ export async function searchKbTool(
   input: SearchKbInput,
 ): Promise<string> {
   const k = Math.max(1, Math.min(input.k ?? 5, 50));
+  const cfg = readConfig(projectPath);
 
-  const embedder = await loadEmbedder();
+  const embedder = await loadEmbedder(cfg);
   if (!embedder) {
     return [
       "Semantic search runtime is not installed.",
@@ -128,7 +131,15 @@ export async function searchKbTool(
     ].join("\n");
   }
 
-  const qvec = await embedder.embed(input.query);
+  const mismatch = indexMismatch(projectPath, cfg.searchModel, cfg.searchDtype);
+  if (mismatch) {
+    return [
+      mismatch,
+      "Run `axme-code reindex` to rebuild the index with the configured embedder, then retry the search.",
+    ].join("\n");
+  }
+
+  const qvec = await embedder.embed(input.query, "query");
   const hits = topK(records, qvec, k, input.type);
   if (hits.length === 0) {
     return `No matches in ${records.length} indexed entries for query: "${input.query}".`;
