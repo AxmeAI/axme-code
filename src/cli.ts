@@ -380,12 +380,20 @@ Usage:
   axme-code --version | -v                      Print the installed version
 
   axme-code config get <key>                    Read a value from .axme-code/config.yaml
-                                                (keys: context.mode, model, auditor_model, review_enabled)
+                                                (keys: context.mode, search.model, search.dtype,
+                                                model, auditor_model, review_enabled)
   axme-code config set context.mode <full|search>
                                                 Switch context-loading mode. 'search' installs the
                                                 semantic-search runtime (~100MB, one-time) and
                                                 builds an embeddings index of every memory + decision.
                                                 Rolls back to 'full' on install or reindex failure.
+  axme-code config set search.model <minilm|e5-small>
+                                                Embedding model: 'minilm' = all-MiniLM-L6-v2 (default,
+                                                English-centric), 'e5-small' = multilingual-e5-small
+                                                (query/passage prefixes). Rebuilds the index in search mode.
+  axme-code config set search.dtype <fp32|q8>
+                                                Embedding weight precision: 'fp32' (default) or 'q8'
+                                                (8-bit quantized, ~4x smaller). Rebuilds the index in search mode.
   axme-code reindex [path]                      Force a full re-embed of all memories + decisions
                                                 into .axme-code/_index/embeddings.json (search mode only)
 
@@ -1075,6 +1083,8 @@ Do NOT skip — without context you will miss critical project rules.
         }
         const cfg = rc(projectPath);
         if (key === "context.mode") console.log(cfg.contextMode);
+        else if (key === "search.model") console.log(cfg.searchModel);
+        else if (key === "search.dtype") console.log(cfg.searchDtype);
         else if (key === "model") console.log(cfg.model);
         else if (key === "auditor_model") console.log(cfg.auditorModel);
         else if (key === "review_enabled") console.log(String(cfg.reviewEnabled));
@@ -1087,8 +1097,43 @@ Do NOT skip — without context you will miss critical project rules.
           console.error("usage: axme-code config set <key> <value>");
           process.exit(1);
         }
+        if (key === "search.model" || key === "search.dtype") {
+          const isModel = key === "search.model";
+          const allowed: readonly string[] = isModel ? ["minilm", "e5-small"] : ["fp32", "q8"];
+          if (!allowed.includes(value)) {
+            console.error(`${key} must be one of ${allowed.join(" | ")}. Got: ${value}`);
+            process.exit(1);
+          }
+          const cfg = rc(projectPath);
+          const prev = isModel ? cfg.searchModel : cfg.searchDtype;
+          if (prev === value) {
+            console.log(`Saved: ${key} = ${value} (unchanged)`);
+            break;
+          }
+          const next = isModel
+            ? { ...cfg, searchModel: value as import("./types.js").EmbedModel }
+            : { ...cfg, searchDtype: value as import("./types.js").EmbedDtype };
+          wc(projectPath, next);
+          const { isRuntimeInstalled } = await import("./storage/embeddings.js");
+          if (cfg.contextMode !== "search" || !isRuntimeInstalled()) {
+            console.log(`Saved: ${key} = ${value}${cfg.contextMode !== "search" ? " (takes effect once context.mode is search)" : " (run `axme-code reindex` to rebuild the index)"}`);
+            break;
+          }
+          // Model/dtype change invalidates the index (different vector space or
+          // weights): rebuild atomically, rolling the config back on failure.
+          const { reindexAll } = await import("./tools/search-install.js");
+          const result = await reindexAll(projectPath);
+          if (result.ok) {
+            console.log(`Saved: ${key} = ${value} (reindexed ${result.indexed} entries)`);
+          } else {
+            wc(projectPath, cfg);
+            console.error(`Reindex failed: ${result.error} — ${key} rolled back to ${prev}.`);
+            process.exit(1);
+          }
+          break;
+        }
         if (key !== "context.mode") {
-          console.error(`Set is currently supported only for context.mode. Got: ${key}`);
+          console.error(`Set is currently supported for context.mode, search.model and search.dtype. Got: ${key}`);
           process.exit(1);
         }
         if (value !== "full" && value !== "search") {

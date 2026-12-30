@@ -3,9 +3,15 @@
  *
  * Adapted from benchmarks/lib/search.ts. HNSW dropped — at AXME-scale KBs
  * (typically <=1000 entries) brute-force cosine over Float32Array beats
- * HNSW (no native binding, no extra disk, <10ms query). Uses MiniLM-L6-v2
- * (Xenova/all-MiniLM-L6-v2) via @huggingface/transformers — pure JS+WASM,
- * no native deps. Embeddings normalized at extraction so cosine == dot.
+ * HNSW (no native binding, no extra disk, <10ms query). Uses
+ * @huggingface/transformers — pure JS+WASM, no native deps. Embeddings
+ * normalized at extraction so cosine == dot.
+ *
+ * Configurable model/dtype (config.yaml `search.model`, `search.dtype`):
+ *   - minilm   = Xenova/all-MiniLM-L6-v2 (default, unchanged)
+ *   - e5-small = Xenova/multilingual-e5-small (query: / passage: prefixes)
+ * The index records which model/dtype built it in `_index/embeddings.meta.json`;
+ * vectors from different models must never be mixed (see indexMismatch).
  *
  * Runtime install: @huggingface/transformers (~100MB node_modules + ~30MB
  * ONNX weights cached at ~/.cache/huggingface/) is NOT bundled. The CLI
@@ -28,6 +34,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { atomicWrite, ensureDir, readSafe } from "./engine.js";
+import { DEFAULT_PROJECT_CONFIG } from "../types.js";
+import type { EmbedModel, EmbedDtype, ProjectConfig } from "../types.js";
 
 export type EmbedType = "memory" | "decision";
 
@@ -49,14 +57,62 @@ export interface SearchHit {
 }
 
 export interface Embedder {
-  embed: (text: string) => Promise<Float32Array>;
+  /**
+   * Embed a text. `role` selects the model-specific prefix: "query" for a
+   * search query, "passage" (default) for an indexed entry.
+   */
+  embed: (text: string, role?: EmbedRole) => Promise<Float32Array>;
   dimension: number;
+  model: EmbedModel;
+  dtype: EmbedDtype;
+  modelId: string;
 }
 
-export const EMBED_DIMENSION = 384;
+export type EmbedRole = "query" | "passage";
+
+export interface EmbedModelSpec {
+  /** Hugging Face repo id passed to transformers.js `pipeline()`. */
+  id: string;
+  dimension: number;
+  queryPrefix: string;
+  passagePrefix: string;
+}
+
+export const EMBED_MODEL_SPECS: Record<EmbedModel, EmbedModelSpec> = {
+  "minilm": {
+    id: "Xenova/all-MiniLM-L6-v2",
+    dimension: 384,
+    queryPrefix: "",
+    passagePrefix: "",
+  },
+  "e5-small": {
+    id: "Xenova/multilingual-e5-small",
+    dimension: 384,
+    queryPrefix: "query: ",
+    passagePrefix: "passage: ",
+  },
+};
+
+/** Apply the model's role prefix (E5 needs "query: " / "passage: "; MiniLM none). */
+export function applyEmbedPrefix(spec: EmbedModelSpec, text: string, role: EmbedRole = "passage"): string {
+  return (role === "query" ? spec.queryPrefix : spec.passagePrefix) + text;
+}
+
+/** Default dimension (MiniLM / e5-small are both 384). Kept for compatibility. */
+export const EMBED_DIMENSION = EMBED_MODEL_SPECS.minilm.dimension;
 const RUNTIME_DIR = join(homedir(), ".local", "share", "axme-code", "runtime");
 const INDEX_DIRNAME = "_index";
 const EMBEDDINGS_FILENAME = "embeddings.json";
+const EMBED_META_FILENAME = "embeddings.meta.json";
+
+/** Sidecar describing which embedder built the current embeddings index. */
+export interface EmbedIndexMeta {
+  model: EmbedModel;
+  dtype: EmbedDtype;
+  modelId: string;
+  dimension: number;
+  createdAt: string;
+}
 
 function indexDir(projectPath: string): string {
   return join(projectPath, ".axme-code", INDEX_DIRNAME);
@@ -64,6 +120,10 @@ function indexDir(projectPath: string): string {
 
 function embeddingsPath(projectPath: string): string {
   return join(indexDir(projectPath), EMBEDDINGS_FILENAME);
+}
+
+function indexMetaPath(projectPath: string): string {
+  return join(indexDir(projectPath), EMBED_META_FILENAME);
 }
 
 /**
@@ -79,14 +139,21 @@ export function isRuntimeInstalled(): boolean {
 }
 
 let _cachedEmbedder: Embedder | null = null;
+let _cachedKey: string | null = null;
 
 /**
- * Load the MiniLM-L6-v2 sentence embedding pipeline from the lazy-installed
- * runtime. Returns null if the runtime is not installed yet — caller is
- * expected to fall through to a "search unavailable" message.
+ * Load the sentence embedding pipeline from the lazy-installed runtime.
+ * Returns null if the runtime is not installed yet — caller is expected to
+ * fall through to a "search unavailable" message. The pipeline is cached per
+ * (model, dtype); switching config in-process loads the new model.
  */
-export async function loadEmbedder(): Promise<Embedder | null> {
-  if (_cachedEmbedder) return _cachedEmbedder;
+export async function loadEmbedder(
+  config?: Pick<ProjectConfig, "searchModel" | "searchDtype">,
+): Promise<Embedder | null> {
+  const model = config?.searchModel ?? DEFAULT_PROJECT_CONFIG.searchModel;
+  const dtype = config?.searchDtype ?? DEFAULT_PROJECT_CONFIG.searchDtype;
+  const key = `${model}:${dtype}`;
+  if (_cachedEmbedder && _cachedKey === key) return _cachedEmbedder;
   if (!isRuntimeInstalled()) return null;
 
   // Dynamic import via createRequire so we can resolve from the lazy runtime
@@ -123,22 +190,25 @@ export async function loadEmbedder(): Promise<Embedder | null> {
     return null;
   }
 
-  const pipe = await mod.pipeline("feature-extraction", "Xenova/all-MiniLM-L6-v2", {
-    dtype: "fp32",
+  const spec = EMBED_MODEL_SPECS[model];
+  const pipe = await mod.pipeline("feature-extraction", spec.id, {
+    dtype,
   });
 
-  async function embed(text: string): Promise<Float32Array> {
-    const result = await pipe(text, { pooling: "mean", normalize: true });
+  async function embed(text: string, role: EmbedRole = "passage"): Promise<Float32Array> {
+    const result = await pipe(applyEmbedPrefix(spec, text, role), { pooling: "mean", normalize: true });
     return new Float32Array(result.data as ArrayLike<number>);
   }
 
-  _cachedEmbedder = { embed, dimension: EMBED_DIMENSION };
+  _cachedEmbedder = { embed, dimension: spec.dimension, model, dtype, modelId: spec.id };
+  _cachedKey = key;
   return _cachedEmbedder;
 }
 
 /** @internal Reset cached embedder. Tests only. */
 export function _resetEmbedderCache(): void {
   _cachedEmbedder = null;
+  _cachedKey = null;
 }
 
 /**
@@ -183,6 +253,65 @@ export function saveEmbeddings(projectPath: string, records: EmbedRecord[]): Pro
     atomicWrite(embeddingsPath(projectPath), json);
   }).catch(() => { /* swallow; caller already logged */ });
   return _writeQueue;
+}
+
+/**
+ * Read the index model metadata. Returns null when the sidecar is missing
+ * (an index built before this field existed — treated as minilm/fp32).
+ */
+export function loadIndexMeta(projectPath: string): EmbedIndexMeta | null {
+  const raw = readSafe(indexMetaPath(projectPath));
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return parsed as EmbedIndexMeta;
+  } catch {
+    return null;
+  }
+}
+
+export function saveIndexMeta(projectPath: string, meta: EmbedIndexMeta): Promise<void> {
+  _writeQueue = _writeQueue.then(() => {
+    ensureDir(indexDir(projectPath));
+    atomicWrite(indexMetaPath(projectPath), JSON.stringify(meta, null, 2) + "\n");
+  }).catch(() => { /* swallow; caller already logged */ });
+  return _writeQueue;
+}
+
+function metaForEmbedder(embedder: Embedder): EmbedIndexMeta {
+  return {
+    model: embedder.model,
+    dtype: embedder.dtype,
+    modelId: embedder.modelId,
+    dimension: embedder.dimension,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Check whether the on-disk index was built by the configured model/dtype.
+ * Vector spaces from different models cannot be compared, so a mismatch
+ * means "reindex required". A missing sidecar is a legacy index built with
+ * the historical default (minilm/fp32) and matches only that configuration.
+ * Returns null when compatible, otherwise a human-readable reason.
+ */
+export function indexMismatch(
+  projectPath: string,
+  model: EmbedModel,
+  dtype: EmbedDtype,
+): string | null {
+  const meta = loadIndexMeta(projectPath);
+  if (!meta) {
+    // No sidecar: either a legacy index (built by the historical default
+    // minilm/fp32 before metadata existed) or a not-yet-created index.
+    if (model === DEFAULT_PROJECT_CONFIG.searchModel && dtype === DEFAULT_PROJECT_CONFIG.searchDtype) return null;
+    if (!existsSync(embeddingsPath(projectPath)) || loadEmbeddings(projectPath).length === 0) return null;
+    const fallback = DEFAULT_PROJECT_CONFIG;
+    return `Embeddings index has no model metadata (legacy ${fallback.searchModel}/${fallback.searchDtype} build), but config is ${model}/${dtype}.`;
+  }
+  if (meta.model === model && meta.dtype === dtype) return null;
+  return `Embeddings index was built with search.model=${meta.model}, search.dtype=${meta.dtype}, but config is search.model=${model}, search.dtype=${dtype}.`;
 }
 
 /** True if the .md file underlying a record has been touched since embed. */
@@ -234,6 +363,7 @@ export async function upsertEmbedding(
   if (idx >= 0) records[idx] = next;
   else records.push(next);
   await saveEmbeddings(projectPath, records);
+  await saveIndexMeta(projectPath, metaForEmbedder(embedder));
   return true;
 }
 
@@ -267,11 +397,14 @@ export async function embedKbEntry(
   type: EmbedType,
   title: string,
   description: string,
-  contextMode: "full" | "search",
+  config: Pick<ProjectConfig, "contextMode" | "searchModel" | "searchDtype">,
 ): Promise<void> {
-  if (contextMode !== "search") return;
+  if (config.contextMode !== "search") return;
   try {
-    const embedder = await loadEmbedder();
+    // Never mix vector spaces: if the index was built by another model/dtype,
+    // wait for `axme-code reindex` instead of appending incompatible vectors.
+    if (indexMismatch(projectPath, config.searchModel, config.searchDtype)) return;
+    const embedder = await loadEmbedder(config);
     if (!embedder) return;
     const text = `${title}. ${description}`;
     await upsertEmbedding(

@@ -574,7 +574,7 @@ server.tool(
     // Update the embeddings index when search mode is on. Awaited so the
     // index is consistent on return; ~50-200ms once the embedder is warm.
     // Skips silently in full mode and on missing runtime.
-    await embedKbEntry(resolved, result.slug, "memory", title, description, readConfig(resolved).contextMode);
+    await embedKbEntry(resolved, result.slug, "memory", title, description, readConfig(resolved));
     return { content: [{ type: "text" as const, text: `Memory saved: ${result.slug} (${type}) -> ${resolved}` }] };
   },
 );
@@ -603,7 +603,7 @@ server.tool(
     ensureOracleBootstrapped(resolved);
     // Use decision text as description so the search index returns hits
     // ranked by the actual rule, not just the title.
-    await embedKbEntry(resolved, result.id, "decision", title, decision, readConfig(resolved).contextMode);
+    await embedKbEntry(resolved, result.id, "decision", title, decision, readConfig(resolved));
     return { content: [{ type: "text" as const, text: `Decision saved: ${result.id} - ${title} -> ${resolved}` }] };
   },
 );

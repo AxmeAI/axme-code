@@ -23,9 +23,11 @@ import {
   isRuntimeInstalled,
   runtimeDir,
   saveEmbeddings,
+  saveIndexMeta,
   _resetEmbedderCache,
   type EmbedRecord,
 } from "../storage/embeddings.js";
+import { readConfig } from "../storage/config.js";
 
 const TRANSFORMERS_VERSION = "^4.0.1";
 
@@ -190,16 +192,25 @@ export async function reindexAll(projectPath: string): Promise<InstallResult> {
       error: "Embeddings runtime not installed. Run `axme-code config set context.mode search` first.",
     };
   }
-  const embedder = await loadEmbedder();
+  const cfg = readConfig(projectPath);
+  const embedder = await loadEmbedder(cfg);
   if (!embedder) {
     return { ok: false, error: "Failed to load embedder (runtime present but module did not load)." };
   }
 
+  const meta = {
+    model: embedder.model,
+    dtype: embedder.dtype,
+    modelId: embedder.modelId,
+    dimension: embedder.dimension,
+    createdAt: new Date().toISOString(),
+  };
   const memories = listMemories(projectPath);
   const decisions = listDecisions(projectPath);
   const total = memories.length + decisions.length;
   if (total === 0) {
     await saveEmbeddings(projectPath, []);
+    await saveIndexMeta(projectPath, meta);
     return { ok: true, indexed: 0 };
   }
 
@@ -209,7 +220,7 @@ export async function reindexAll(projectPath: string): Promise<InstallResult> {
   const now = Date.now();
 
   for (const m of memories) {
-    const vec = await embedder.embed(entryText(m.title, m.description));
+    const vec = await embedder.embed(entryText(m.title, m.description), "passage");
     records.push({
       slug: m.slug,
       type: "memory",
@@ -225,7 +236,7 @@ export async function reindexAll(projectPath: string): Promise<InstallResult> {
   }
 
   for (const d of decisions) {
-    const vec = await embedder.embed(entryText(d.title, d.decision));
+    const vec = await embedder.embed(entryText(d.title, d.decision), "passage");
     records.push({
       slug: d.id,
       type: "decision",
@@ -242,6 +253,7 @@ export async function reindexAll(projectPath: string): Promise<InstallResult> {
   process.stderr.write(`  embedded ${processed}/${total}\n`);
 
   await saveEmbeddings(projectPath, records);
+  await saveIndexMeta(projectPath, meta);
   return { ok: true, indexed: records.length };
 }
 
